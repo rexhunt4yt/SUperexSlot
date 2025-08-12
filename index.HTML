@@ -1,0 +1,467 @@
+<!--
+Dual-theme Slot Machine (HTML + JS)
+File: machine_a_sous_dual_theme.html
+
+Usage:
+- This is a single-file web demo of a slot machine with two interchangeable themes:
+  * "Pokemon-style" theme
+  * "YuGiOh-style" theme
+
+- Persistence / integration with Discord:
+  * The UI calls two endpoints (placeholders):
+      GET  /api/balance?discord_id=DISCORD_ID  -> returns { balance: NUMBER }
+      POST /api/update_balance                    -> body { discord_id, delta } returns { balance }
+  * OAuth2 login flow should point to /auth/discord which returns the authenticated user's discord_id.
+  * If the backend isn't available, the page falls back to localStorage for a temporary balance.
+
+- Customization:
+  * Change `CONFIG` below to adjust costs, payouts, probabilities and jackpot.
+  * Replace symbol images in `THEMES` with your own assets. Current symbols are simple SVG placeholders.
+
+- Hosting: this file can be hosted on GitHub Pages / Netlify / Vercel for free.
+
+IMPORTANT legal note (reminder):
+- Keep free-to-play path and do not allow conversion to money.  Do not run paid-only entries without legal advice.
+
+--> 
+
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Machine à sous — Pokémon / Yu-Gi-Oh (demo)</title>
+  <style>
+    :root{
+      --bg: #0b1020; --card: #0f1724; --accent: #ffcc00; --muted: #9aa4b2;
+      --glass: rgba(255,255,255,0.04);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;
+    }
+    *{box-sizing:border-box}
+    body{margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:linear-gradient(180deg,#071029 0%, #051526 100%); color:#e6eef6}
+    .wrap{width:980px; max-width:96%; display:grid; grid-template-columns: 360px 1fr; gap:20px;}
+
+    /* Left panel */
+    .panel{background:var(--card); border-radius:14px; padding:18px; box-shadow: 0 8px 30px rgba(2,6,23,0.6);}
+    .header{display:flex; gap:12px; align-items:center}
+    .logo{width:56px;height:56px;border-radius:10px;background:var(--glass);display:flex;align-items:center;justify-content:center}
+    .title{font-weight:700;font-size:18px}
+    .subtitle{color:var(--muted);font-size:13px}
+
+    .balance{margin-top:12px;padding:14px;border-radius:12px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01)); display:flex;align-items:center;justify-content:space-between}
+    .bal-left{display:flex;flex-direction:column}
+    .bal-amount{font-size:20px;font-weight:800}
+    .bal-actions{display:flex;gap:8px}
+    button{background:transparent;border:1px solid rgba(255,255,255,0.06); padding:8px 12px;border-radius:8px;color:inherit;cursor:pointer}
+    button.primary{background:var(--accent); color:#07202a; border:none}
+
+    .config{margin-top:14px; font-size:13px;color:var(--muted)}
+    .small{font-size:12px;color:var(--muted)}
+
+    /* Right panel - Slot machine */
+    .machine{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px; gap:16px}
+    .screen{width:100%; max-width:520px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01)); padding:18px;border-radius:12px; display:flex; gap:12px; align-items:center; justify-content:center}
+    .reels{display:flex; gap:10px}
+    .reel{width:120px;height:120px;border-radius:12px;background:rgba(255,255,255,0.03);display:flex;align-items:center;justify-content:center;overflow:hidden;border:2px solid rgba(255,255,255,0.03)}
+    .symbol{width:96px;height:96px;display:flex;align-items:center;justify-content:center}
+
+    .controls{display:flex; gap:12px; align-items:center}
+    .spin-btn{font-weight:800;padding:12px 18px;border-radius:12px;font-size:16px}
+
+    .log{margin-top:10px; width:100%; max-width:520px; font-size:13px; color:var(--muted); min-height:36px}
+
+    .theme-switch{display:flex; gap:8px}
+    .theme-card{padding:10px;border-radius:10px;cursor:pointer;border:1px solid rgba(255,255,255,0.03)}
+
+    /* Responsive */
+    @media (max-width:900px){.wrap{grid-template-columns:1fr;}}
+
+    /* Pokemon theme decorations */
+    .theme-pokemon{--accent:#ffcb05; --bg:#f4f8ff}
+    /* YuGiOh theme decorations */
+    .theme-yugioh{--accent:#4c7ef3}
+
+    /* admin area */
+    .admin{margin-top:12px;padding:10px;border-radius:10px;background:rgba(255,255,255,0.02)}
+    input[type=number], input[type=text]{padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:transparent;color:inherit}
+
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="panel">
+      <div class="header">
+        <div class="logo" id="logo">⚡</div>
+        <div>
+          <div class="title">Machine à sous — Demo</div>
+          <div class="subtitle">Pokémon / Yu-Gi-Oh themes — Connect via Discord to persist balance</div>
+        </div>
+      </div>
+
+      <div class="balance">
+        <div class="bal-left">
+          <div class="small">Connected Discord</div>
+          <div class="bal-amount" id="balance">--</div>
+          <div class="small" id="discord-user">Not connected</div>
+        </div>
+        <div class="bal-actions">
+          <button id="btn-login">Se connecter (Discord)</button>
+          <button id="btn-fetch">Rafraîchir</button>
+        </div>
+      </div>
+
+      <div class="config">
+        <div>Coût par spin: <strong id="cost">10</strong> jetons</div>
+        <div class="small">Jackpot: <span id="jackpot-label">Pack spécial</span></div>
+      </div>
+
+      <div class="admin">
+        <div style="font-weight:700;margin-bottom:8px">Paramètres (admin rapide)</div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <label>Cost</label>
+          <input type="number" id="conf-cost" value="10" style="width:80px">
+          <label>Min payout</label>
+          <input type="number" id="conf-min" value="0" style="width:80px">
+          <button id="save-conf">Sauvegarder</button>
+        </div>
+        <div style="margin-top:8px;font-size:12px;color:var(--muted)">NB: Ces paramètres sont locaux au navigateur. Pour un admin réel, branche sur une API.</div>
+      </div>
+
+    </div>
+
+    <div class="panel machine">
+      <div style="display:flex;align-items:center;justify-content:space-between;width:100%">
+        <div style="font-weight:700">Machine</div>
+        <div class="theme-switch">
+          <div class="theme-card" data-theme="pokemon" id="t-pokemon">Pokémon</div>
+          <div class="theme-card" data-theme="yugioh" id="t-yugioh">Yu-Gi-Oh</div>
+        </div>
+      </div>
+
+      <div class="screen" id="screen">
+        <div class="reels">
+          <div class="reel"><div class="symbol" id="r1">?</div></div>
+          <div class="reel"><div class="symbol" id="r2">?</div></div>
+          <div class="reel"><div class="symbol" id="r3">?</div></div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-start">
+          <div class="small">Bet: <strong id="bet-amount">10</strong> jetons</div>
+          <div class="small">Bankroll: <strong id="bankroll-local">--</strong></div>
+        </div>
+        <div style="flex:1"></div>
+        <div>
+          <button class="spin-btn" id="spin" style="background:linear-gradient(90deg,var(--accent), #ffd85c);">SPIN</button>
+        </div>
+      </div>
+
+      <div class="log" id="log">Bienvenue — connecte-toi pour sauvegarder ta bankroll.</div>
+    </div>
+  </div>
+
+<script>
+// --------------------------
+// CONFIG & THEMES
+// --------------------------
+const CONFIG = {
+  costPerSpin: 10,
+  reels: 3,
+  symbolsPerReel: 6,
+  // weights by symbol index (higher = more common). Sum doesn't need to be 1.
+  defaultWeights: [10,8,6,4,2,1],
+  // payouts for matching 3 of a kind (index => multiplier of bet)
+  payouts: {
+    0: 0, // symbol 0 gives nothing
+    1: 2,
+    2: 5,
+    3: 10,
+    4: 25,
+    5: 100 // jackpot symbol!
+  },
+  jackpot: {label: 'Mega Pack', description: 'Gagne le pack spécial!'},
+  // API endpoints (placeholders) - replace by your server endpoints
+  api: {
+    balanceGet: '/api/balance', // GET ?discord_id=...
+    balanceUpdate: '/api/update_balance', // POST {discord_id, delta}
+    authDiscord: '/auth/discord'
+  }
+};
+
+// THEMES: each theme defines symbols (as html strings or image urls). Replace with your art.
+const THEMES = {
+  pokemon: {
+    name: 'Pokémon',
+    accent: '#ffcb05',
+    logo: 'P',
+    symbols: [
+      // simple SVG placeholders — replace with images using <img src="..."> if you prefer
+      `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="44" fill="#e6eef6"/><text x="50" y="58" font-size="36" text-anchor="middle" fill="#222">1</text></svg>`,
+      `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><rect x="8" y="8" width="84" height="84" rx="10" fill="#ffdddd"/><text x="50" y="58" font-size="36" text-anchor="middle" fill="#222">2</text></svg>`,
+      `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><path d="M10 80 Q 50 10 90 80 Z" fill="#ffd"/><text x="50" y="62" font-size="36" text-anchor="middle" fill="#222">3</text></svg>`,
+      `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="40" r="28" fill="#ffcb05"/><rect x="20" y="66" width="60" height="18" rx="6" fill="#fff"/><text x="50" y="80" font-size="12" text-anchor="middle" fill="#222">Badge</text></svg>`,
+      `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="44" fill="#fff" stroke="#d33" stroke-width="6"/><text x="50" y="58" font-size="36" text-anchor="middle" fill="#d33">★</text></svg>`,
+      `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><rect x="5" y="5" width="90" height="90" rx="10" fill="#ffd700"/><text x="50" y="58" font-size="36" text-anchor="middle" fill="#111">J</text></svg>`
+    ]
+  },
+  yugioh: {
+    name: 'Yu-Gi-Oh',
+    accent: '#4c7ef3',
+    logo: 'Y',
+    symbols: [
+      `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><rect x="6" y="6" width="88" height="88" rx="6" fill="#f4f4f7"/><text x="50" y="58" font-size="36" text-anchor="middle" fill="#2b2b2b">1</text></svg>`,
+      `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="40" fill="#dbe7ff"/><text x="50" y="58" font-size="36" text-anchor="middle" fill="#2b2b2b">2</text></svg>`,
+      `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><polygon points="10,90 50,10 90,90" fill="#fff7e6"/><text x="50" y="68" font-size="20" text-anchor="middle" fill="#2b2b2b">Ex</text></svg>`,
+      `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><rect x="10" y="10" width="80" height="80" rx="8" fill="#f5f5f8"/><text x="50" y="58" font-size="18" text-anchor="middle" fill="#990000">Sp</text></svg>`,
+      `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><circle cx="50" cy="50" r="45" fill="#fff" stroke="#3a2" stroke-width="3"/><text x="50" y="58" font-size="36" text-anchor="middle" fill="#3a2">★</text></svg>`,
+      `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><rect x="6" y="6" width="88" height="88" rx="6" fill="#ffdfe6"/><text x="50" y="58" font-size="30" text-anchor="middle" fill="#2b2b2b">J</text></svg>`
+    ]
+  }
+};
+
+// --------------------------
+// STATE
+// --------------------------
+let THEME = 'pokemon';
+let SYMBOLS = THEMES[THEME].symbols;
+let WEIGHTS = CONFIG.defaultWeights.slice();
+let user = {discord_id: null, username: null};
+let balance = null; // numeric
+let fallbackLocalKey = 'slot_demo_balance_v1';
+
+// --------------------------
+// DOM refs
+// --------------------------
+const r1 = document.getElementById('r1');
+const r2 = document.getElementById('r2');
+const r3 = document.getElementById('r3');
+const spinBtn = document.getElementById('spin');
+const balanceEl = document.getElementById('balance');
+const discordUserEl = document.getElementById('discord-user');
+const logEl = document.getElementById('log');
+const betAmountEl = document.getElementById('bet-amount');
+const bankrollLocalEl = document.getElementById('bankroll-local');
+const costEl = document.getElementById('cost');
+const logoEl = document.getElementById('logo');
+
+// initial UI
+document.getElementById('conf-cost').value = CONFIG.costPerSpin;
+costEl.textContent = CONFIG.costPerSpin;
+betAmountEl.textContent = CONFIG.costPerSpin;
+
+// --------------------------
+// THEME handling
+// --------------------------
+function applyTheme(name){
+  THEME = name;
+  SYMBOLS = THEMES[THEME].symbols;
+  document.documentElement.style.setProperty('--accent', THEMES[THEME].accent);
+  logoEl.textContent = THEMES[THEME].logo;
+  document.getElementById('t-pokemon').style.borderColor = THEMES.pokemon===THEMES[THEME] ? 'var(--accent)' : 'transparent';
+  document.getElementById('t-yugioh').style.borderColor = THEMES.yugioh===THEMES[THEME] ? 'var(--accent)' : 'transparent';
+  // set reel placeholders
+  r1.innerHTML = SYMBOLS[0]; r2.innerHTML = SYMBOLS[1]; r3.innerHTML = SYMBOLS[2];
+}
+
+document.getElementById('t-pokemon').addEventListener('click', ()=>applyTheme('pokemon'));
+document.getElementById('t-yugioh').addEventListener('click', ()=>applyTheme('yugioh'));
+applyTheme('pokemon');
+
+// --------------------------
+// Helpers: weighted random symbol
+// --------------------------
+function pickSymbolIndex(){
+  // weights array length must equal symbol count
+  const w = WEIGHTS;
+  const total = w.reduce((a,b)=>a+b,0);
+  let r = Math.random()*total;
+  for(let i=0;i<w.length;i++){
+    if(r < w[i]) return i;
+    r -= w[i];
+  }
+  return w.length-1;
+}
+
+// --------------------------
+// API helpers (stubs)
+// --------------------------
+async function apiGetBalance(){
+  if(user.discord_id == null){
+    // fallback local
+    const local = localStorage.getItem(fallbackLocalKey);
+    if(local){ balance = parseInt(local,10); }
+    else { balance = 100; localStorage.setItem(fallbackLocalKey,balance); }
+    updateUI();
+    return balance;
+  }
+  // try fetch from server
+  try{
+    const resp = await fetch(CONFIG.api.balanceGet + '?discord_id=' + encodeURIComponent(user.discord_id));
+    if(!resp.ok) throw new Error('no api');
+    const data = await resp.json();
+    balance = Number(data.balance);
+    updateUI();
+    return balance;
+  }catch(err){
+    console.warn('API balance fetch failed, using local fallback', err);
+    const local = localStorage.getItem(fallbackLocalKey);
+    if(local){ balance = parseInt(local,10); } else { balance = 100; localStorage.setItem(fallbackLocalKey,balance); }
+    updateUI();
+    return balance;
+  }
+}
+
+async function apiUpdateBalance(delta){
+  if(user.discord_id == null){
+    balance = Number(balance) + Number(delta);
+    localStorage.setItem(fallbackLocalKey,balance);
+    updateUI();
+    return {balance};
+  }
+  try{
+    const resp = await fetch(CONFIG.api.balanceUpdate, {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({discord_id:user.discord_id, delta})});
+    if(!resp.ok) throw new Error('server error');
+    const data = await resp.json();
+    balance = Number(data.balance);
+    updateUI();
+    return data;
+  }catch(err){
+    console.warn('API update failed, falling back to local delta', err);
+    balance = Number(balance) + Number(delta);
+    localStorage.setItem(fallbackLocalKey,balance);
+    updateUI();
+    return {balance};
+  }
+}
+
+// --------------------------
+// AUTH: placeholder login
+// --------------------------
+document.getElementById('btn-login').addEventListener('click', ()=>{
+  // Start OAuth flow. In a real deployment, redirect to server endpoint which handles Discord OAuth2
+  // Placeholder: simulate a login popup that returns an id
+  simulateLogin();
+});
+
+function simulateLogin(){
+  const name = prompt('Simulate Discord username (ex: alex#1234)');
+  if(!name) return;
+  // create pseudo discord id
+  user.discord_id = 'demo_' + Math.random().toString(36).slice(2,9);
+  user.username = name;
+  discordUserEl.textContent = name;
+  apiGetBalance();
+  log('Connecté en tant que '+name);
+}
+
+// --------------------------
+// UI updates
+// --------------------------
+function updateUI(){
+  balanceEl.textContent = balance==null? '--' : balance + ' ⮵';
+  bankrollLocalEl.textContent = balance==null? '--' : balance + ' JT';
+  betAmountEl.textContent = CONFIG.costPerSpin;
+  costEl.textContent = CONFIG.costPerSpin;
+}
+
+function log(txt){
+  logEl.textContent = txt;
+}
+
+// --------------------------
+// Spin mechanics
+// --------------------------
+let spinning = false;
+spinBtn.addEventListener('click', async ()=>{
+  if(spinning) return;
+  if(balance === null) await apiGetBalance();
+  if(balance < CONFIG.costPerSpin){ log('Solde insuffisant. Gagne des jetons gratuitement sur Discord ou achète un bonus.'); return; }
+  spinning = true;
+  spinBtn.disabled = true;
+  await apiUpdateBalance(-CONFIG.costPerSpin); // debit
+
+  // animate reels with interval
+  const results = [null,null,null];
+  const ticks = 20;
+  for(let t=0;t<ticks;t++){
+    const s1 = pickSymbolIndex();
+    const s2 = pickSymbolIndex();
+    const s3 = pickSymbolIndex();
+    r1.innerHTML = SYMBOLS[s1]; r2.innerHTML = SYMBOLS[s2]; r3.innerHTML = SYMBOLS[s3];
+    // quick sleep
+    await new Promise(r=>setTimeout(r, 50 + t*8));
+    if(t === ticks-1){ results[0]=s1; results[1]=s2; results[2]=s3; }
+  }
+
+  // evaluate
+  const payout = evaluateResults(results);
+  if(payout > 0){
+    const delta = payout; // payout already in tokens
+    await apiUpdateBalance(delta);
+    log(`Tu as gagné ${delta} jetons ! (${symbolNames(results)})`);
+  } else {
+    log(`Perdu. Essaye encore ! (${symbolNames(results)})`);
+  }
+
+  spinning = false;
+  spinBtn.disabled = false;
+});
+
+function evaluateResults(res){
+  // If all three are the same -> payout
+  if(res[0] === res[1] && res[1] === res[2]){
+    const sym = res[0];
+    const mult = CONFIG.payouts[sym] || 0;
+    return CONFIG.costPerSpin * mult; // payout in tokens
+  }
+  // other patterns could be added (two of a kind, special combos)
+  return 0;
+}
+
+function symbolNames(res){
+  return res.map(i=>i+1).join('-');
+}
+
+// --------------------------
+// Admin quick settings (local)
+// --------------------------
+document.getElementById('save-conf').addEventListener('click', ()=>{
+  const cost = Number(document.getElementById('conf-cost').value)||CONFIG.costPerSpin;
+  CONFIG.costPerSpin = cost;
+  localStorage.setItem('slot_conf_cost', cost);
+  updateUI();
+  log('Paramètres sauvegardés localement.');
+});
+
+// load local config
+(function(){
+  const saved = localStorage.getItem('slot_conf_cost');
+  if(saved) { CONFIG.costPerSpin = Number(saved); document.getElementById('conf-cost').value = saved; updateUI(); }
+})();
+
+// --------------------------
+// Quick notes for next steps
+// --------------------------
+/*
+Next steps to fully integrate with Discord and MEE6:
+1) Create a backend with endpoints:
+   - GET /api/balance?discord_id=:id -> {balance}
+   - POST /api/update_balance {discord_id, delta} -> {balance}
+   - GET /auth/discord -> redirect to Discord OAuth, set session and return discord_id
+   Implement authentication (session cookie or JWT) to prevent forged updates.
+
+2) Create a small Discord bot (or extend an existing one) to:
+   - Award tokens for presence / purchases (or have an admin command to credit users)
+   - Provide `!solde` command that shows balance by calling the backend
+   - IMPORTANT: do NOT expose an unauthenticated endpoint that allows anyone to set their balance.
+
+3) Deploy backend on free tiers (Railway/Render/GCP free) and point CONFIG.api endpoints to it.
+
+If tu veux, je peux générer le backend Node/Express + SQLite minimal pour ces endpoints et
+un exemple de bot Node (discord.js) qui envoie des requêtes au backend.
+*/
+
+</script>
+</body>
+</html>
